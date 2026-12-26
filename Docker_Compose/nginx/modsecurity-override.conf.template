@@ -1,0 +1,36 @@
+# ── Aeino ModSecurity override (CRS false-positive tuning) ───────────
+#
+# Rendered by the base-image entrypoint (envsubst) to
+#   /etc/modsecurity.d/modsecurity-override.conf
+# and Included by /etc/modsecurity.d/setup.conf AFTER the OWASP CRS rules,
+# so every directive here wins over the stock CRS behaviour.
+#
+# Engine mode, audit engine and body limits are NOT set here — they come from
+# the MODSEC_* env vars on the `proxy` service (docker-compose.yml). Keep this
+# file to rule exclusions only, so the DetectionOnly → On rollout is a pure
+# env change with no rebuild.
+#
+# ── ROLLOUT ──────────────────────────────────────────────────────────
+# 1. Ship with MODSEC_RULE_ENGINE=DetectionOnly (logs, never blocks).
+# 2. Watch /var/log/modsec_audit.log against real traffic for ~1-2 weeks:
+#    the public ceremony page, the gift form, and the payment-gateway callback
+#    are the spots most likely to trip false positives.
+# 3. For each confirmed false positive add a `SecRuleRemoveById <id>` line below
+#    with a one-line note on which endpoint tripped it.
+# 4. Only then flip MODSEC_RULE_ENGINE=On.
+# ─────────────────────────────────────────────────────────────────────
+
+# Persian / Arabic free-text in form fields (gift message `honoree_name`,
+# ceremony title/description) trips the CRS unicode XSS rules. Same exclusion
+# set proven on the sibling ERP project. Re-verify against the audit log.
+SecRuleRemoveById 941160 941170 941320
+
+# Payment-gateway callback bodies (signed tokens / nested JSON from the IPG)
+# can look like SQLi/argument-injection to the CRS. Scope the removal to the
+# callback path only so the rest of /api keeps full coverage.
+SecRule REQUEST_URI "@beginsWith /api/payment/callback" \
+    "id:1000100,phase:1,pass,nolog,\
+    ctl:ruleRemoveById=942100,\
+    ctl:ruleRemoveById=942260,\
+    ctl:ruleRemoveById=942430,\
+    ctl:ruleRemoveById=942440"

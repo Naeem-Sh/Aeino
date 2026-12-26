@@ -1,0 +1,752 @@
+# syntax=docker/dockerfile:1
+# Aeino — production stack (SSL included)
+# Run from project root: docker compose up -d
+
+services:
+  # ───────────────────────── Data stores ────────────────────────────
+
+  postgres:
+    build:
+      context: ./other_container/postgres
+      dockerfile: Dockerfile
+      network: host
+    image: aeino_postgres:16
+    container_name: aeino_postgres
+    env_file: .env
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - db_net
+    shm_size: 256m
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /run/postgresql:size=32m,uid=999,gid=999,mode=0700
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+          pids: 100
+        reservations:
+          memory: 128m
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: aeino_redis
+    command: >
+      redis-server
+      --appendonly yes
+      --maxmemory 128mb
+      --maxmemory-policy volatile-ttl
+      --hz 10
+      --loglevel notice
+      --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+    networks:
+      - db_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "redis-cli",
+          "-a",
+          "${REDIS_PASSWORD}",
+          "--no-auth-warning",
+          "ping",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 192m
+          pids: 50
+        reservations:
+          memory: 64m
+    restart: unless-stopped
+
+  # ───────────────────────── Application ────────────────────────────
+
+  pgbouncer:
+    build:
+      context: ./Docker_Compose/pgbouncer
+      dockerfile: Dockerfile
+    container_name: aeino_pgbouncer
+    # Not `env_file: .env`: that would hand the pooler the owner password too. Its
+    # userlist holds only the runtime login (db_roles.py), and it passes that same
+    # login through to postgres.
+    environment:
+      POSTGRESQL_USERNAME: ${APP_DB_USER:?APP_DB_USER is not set}
+      POSTGRESQL_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD is not set}
+      POSTGRESQL_DATABASE: ${POSTGRES_DB:?POSTGRES_DB is not set}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - db_net
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Memory-backed /tmp so the pidfile can NEVER survive a restart. pgbouncer
+    # writes both its generated .ini and its pidfile here; with /tmp in the
+    # container's writable layer, an ungraceful kill stranded the pidfile and
+    # `restart: unless-stopped` crash-looped forever on "pidfile exists". This is
+    # belt-and-braces with the `rm -f` in entrypoint.sh.
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64m
+          pids: 50
+        reservations:
+          memory: 32m
+    restart: unless-stopped
+
+  migrate:
+    build:
+      context: aeino_backend
+      dockerfile: Dockerfile
+    container_name: aeino_migrate
+    env_file: .backenv
+    environment:
+      # The only service that holds the owner credential: it runs DDL, then
+      # provisions the APP_DB_USER login the runtime services use (db_roles.py).
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      ENVIRONMENT: prod
+      APP_DB_USER: ${APP_DB_USER:?APP_DB_USER is not set}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD is not set}
+    command: ["python", "migrate.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - db_net
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 50
+        reservations:
+          memory: 64m
+    restart: "no"
+
+  api:
+    build:
+      context: aeino_backend
+      dockerfile: Dockerfile
+    container_name: aeino_api
+    env_file: .backenv
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:?APP_DB_USER is not set}:${APP_DB_PASSWORD:?APP_DB_PASSWORD is not set}@pgbouncer:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      ENVIRONMENT: prod
+      ALLOWED_ORIGINS: "https://aeino.ir,https://www.aeino.ir"
+      ADMIN_ALLOWED_ORIGINS: "https://admin.aeino.ir"
+      FRONTEND_BASE_URL: "https://aeino.ir"
+      ADMIN_FRONTEND_BASE_URL: "https://admin.aeino.ir"
+      MOCK_GATEWAY_ENABLED: "true"
+      ADMIN_TRUSTED_PROXIES: "10.11.1.0/24"
+      # Serve on 4 uvicorn workers instead of the file default of 2. Safe only
+      # because preload is on: the app is imported once in the arbiter and the
+      # workers fork() from it, so the 4 copies share memory via copy-on-write
+      # instead of each loading a fresh ~70-90MB. The memory limit below is
+      # raised 512m→768m in the SAME change (gunicorn_conf.py forbids bumping
+      # workers without it). To roll back, drop both lines and restore 512m.
+      GUNICORN_WORKERS: "4"
+      GUNICORN_PRELOAD: "true"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - db_net
+      - web_net
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          # 768m (up from 512m) to hold 4 preload-forked workers. With
+          # copy-on-write the 4 workers cost far less than 4×90MB resident, but
+          # this leaves comfortable headroom for request buffers. The box has
+          # ~3.7GB free above the sum of all container limits, so this fits.
+          memory: 768m
+          pids: 200
+        reservations:
+          memory: 256m
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: aeino_backend
+      dockerfile: Dockerfile
+    container_name: aeino_worker
+    env_file: .backenv
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:?APP_DB_USER is not set}:${APP_DB_PASSWORD:?APP_DB_PASSWORD is not set}@pgbouncer:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/1
+      ENVIRONMENT: prod
+      MOCK_GATEWAY_ENABLED: "true"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - db_net
+      # Outbound egress. The worker makes external calls (SMS gateway, payment
+      # gateway, KYC API), but db_net is `internal: true` — no internet and no
+      # external DNS. Without web_net every outbound call dies with
+      # `socket.gaierror: [Errno -3] Temporary failure in name resolution`.
+      # No `ports:` here, so this grants egress only — never inbound exposure.
+      - web_net
+    command: ["python", "-m", "worker.runner"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'python -c "import socket;s=socket.socket();s.settimeout(3);s.connect((''pgbouncer'',5432));s.close()"',
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 100
+        reservations:
+          memory: 128m
+    restart: unless-stopped
+
+  scheduler:
+    build:
+      context: aeino_backend
+      dockerfile: Dockerfile
+    container_name: aeino_scheduler
+    env_file: .backenv
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:?APP_DB_USER is not set}:${APP_DB_PASSWORD:?APP_DB_PASSWORD is not set}@pgbouncer:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/1
+      ENVIRONMENT: prod
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - db_net
+      # Same rationale as the worker: the scheduler dispatches notifications and
+      # polls external services, and db_net is `internal: true` (no external DNS).
+      # Egress only — no `ports:` are published for this service.
+      - web_net
+    command: ["python", "-m", "scheduler.runner"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'python -c "import socket;s=socket.socket();s.settimeout(3);s.connect((''pgbouncer'',5432));s.close()"',
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 100
+        reservations:
+          memory: 64m
+    restart: unless-stopped
+
+  # ───────────────────────── Frontend ───────────────────────────────
+
+  frontend-public:
+    build:
+      context: aeino_frontend
+      dockerfile: Dockerfile
+      # Build args only: .env is excluded from the build context. Values come
+      # from the root .env (compose interpolation); unset stops the build.
+      args:
+        VITE_NESHAN_API_KEY: ${VITE_NESHAN_API_KEY:?VITE_NESHAN_API_KEY is not set}
+    container_name: aeino_frontend_public
+    volumes:
+      - ./Docker_Compose/nginx/public.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - web_net
+    # Unprivileged nginx (image runs as the nginx user on 8080): no capability
+    # is needed, so none is added back (DEP-IMG-02).
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64m
+          pids: 50
+        reservations:
+          memory: 32m
+    restart: unless-stopped
+
+  frontend-admin:
+    build:
+      context: aeino_admin_frontend
+      dockerfile: Dockerfile
+      # Build args only: .env is excluded from the build context. VITE_ENV
+      # drives the admin warning-banner colour, so it must be stated per deploy.
+      args:
+        VITE_ENV: ${VITE_ENV:?VITE_ENV is not set}
+        VITE_PUBLIC_BASE_URL: ${VITE_PUBLIC_BASE_URL:-}
+    container_name: aeino_frontend_admin
+    volumes:
+      - ./Docker_Compose/nginx/admin.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - web_net
+    # Unprivileged nginx (image runs as the nginx user on 8080): no capability
+    # is needed, so none is added back (DEP-IMG-02).
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64m
+          pids: 50
+        reservations:
+          memory: 32m
+    restart: unless-stopped
+
+  # ───────────────────────── Reverse proxy ──────────────────────────
+
+  proxy:
+    # WAF edge proxy: ModSecurity v3 + OWASP CRS baked into the image; Aeino's
+    # server config (subdomain routing + runtime resolver + 444 catch-all) is
+    # still mounted as a volume below. See Docker_Compose/nginx/Dockerfile.
+    build:
+      context: ./Docker_Compose/nginx
+      dockerfile: Dockerfile
+      network: host
+    image: aeino_proxy:latest
+    container_name: aeino_proxy
+    environment:
+      # ── WAF engine knobs (no rebuild to change — restart proxy after edit) ──
+      # Start in DetectionOnly: the WAF LOGS violations to the audit log but never
+      # blocks. Flip to "On" only after watching /var/log/modsec_audit.log against
+      # real traffic and adding any needed exclusions to modsecurity-override.conf.
+      MODSEC_RULE_ENGINE: "DetectionOnly"
+      MODSEC_AUDIT_ENGINE: "RelevantOnly"
+      MODSEC_REQ_BODY_ACCESS: "on"
+      # Responses don't carry user input worth scanning for a gift app — off saves CPU.
+      MODSEC_RESP_BODY_ACCESS: "off"
+      # Body limits matched to the public nginx `client_max_body_size 4m`.
+      MODSEC_REQ_BODY_LIMIT: "4194304"
+      MODSEC_REQ_BODY_NOFILES_LIMIT: "262144"
+      # Paranoia level 1 = fewest false positives; raise to 2 after tuning.
+      BLOCKING_PARANOIA: "1"
+    volumes:
+      # Mount as aeino.conf, NOT default.conf: the base image's entrypoint runs
+      # `sed -i` on conf.d/default.conf (10-listen-on-ipv6-by-default.sh), which
+      # fails with "Resource busy" against a read-only bind mount and restart-
+      # loops the container. nginx loads conf.d/*.conf either way.
+      - ./Docker_Compose/nginx/proxy-ssl.conf:/etc/nginx/conf.d/aeino.conf:ro
+      # Bind-mount the HOST's Let's Encrypt dir (NOT a named volume). The certs
+      # live on the host; the named volume held only a partial/empty copy, so
+      # nginx hit ENOENT on fullchain.pem. The host dir has both the live/
+      # symlinks AND their archive/ targets, so the symlinks resolve.
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - certbot_webroot:/var/www/certbot:ro
+    ports:
+      - "80:80"
+      - "443:443"
+    tmpfs:
+      - /var/cache/nginx:size=64m
+      - /var/run:size=4m
+      # ModSecurity uses /tmp for its SecTmpDir/SecDataDir scratch — give it room.
+      - /tmp:size=64m,mode=1777
+    depends_on:
+      api:
+        condition: service_healthy
+      frontend-public:
+        condition: service_started
+      frontend-admin:
+        condition: service_started
+    networks:
+      - web_net
+    # The WAF image starts as root (entrypoint chowns runtime dirs, master drops
+    # workers to nginx), so it keeps the minimal cap_add below. no-new-privileges
+    # does not block that: setuid() to a lower uid is not a privilege gain.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE # bind 80/443
+      - CHOWN # entrypoint chowns runtime dirs
+      - SETUID # master(root) drops workers to non-root
+      - SETGID
+      # Root only bypasses file perms via CAP_DAC_OVERRIDE. With cap_drop ALL the
+      # root master/entrypoint can't write the nginx-owned config files it manages
+      # (e.g. /etc/modsecurity.d/modsecurity-override.conf) → "can not modify
+      # (read-only file system?)". FOWNER lets it chmod files it doesn't own.
+      - DAC_OVERRIDE
+      - FOWNER
+    healthcheck:
+      # Send Host: localhost (a name, not an IP). Hitting 127.0.0.1 with the
+      # default Host=127.0.0.1 trips CRS 920350 "Host header is a numeric IP",
+      # which would block this internal check once the WAF engine is set to On.
+      # A name Host avoids 920350 entirely while the rule stays active for real
+      # (domain) traffic — no rule exclusion / no WAF weakening needed.
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q -O /dev/null --header='Host: localhost' http://127.0.0.1/health",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    # Logs (access + error + WAF warnings) go to stdout/stderr; json-file driver
+    # persists + rotates them on the HOST so they never bloat the container layer.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          # ModSecurity loads the compiled CRS into each worker and inspects
+          # every request body — far heavier than plain nginx. 64m would OOM
+          # under load; WAF inspection is also CPU-bound, hence 0.5 cpu.
+          cpus: "0.5"
+          memory: 256m
+          pids: 50
+        reservations:
+          memory: 96m
+    restart: unless-stopped
+
+  # ───────────────────────── Certbot (Let's Encrypt renewal) ────────
+
+  certbot:
+    image: certbot/certbot:v3.0.1
+    container_name: aeino_certbot
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Runs as root: it writes the host's /etc/letsencrypt (root-owned) and the
+    # shared webroot. DAC_OVERRIDE/CHOWN/FOWNER cover only those file writes.
+    cap_add:
+      - DAC_OVERRIDE
+      - CHOWN
+      - FOWNER
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128m
+          pids: 50
+        reservations:
+          memory: 32m
+    volumes:
+      # Host bind-mount so renewed certs land where the proxy reads them.
+      - /etc/letsencrypt:/etc/letsencrypt
+      - certbot_webroot:/var/www/certbot
+    # Stays alive so the systemd renewal timer can run certbot via this service.
+    # NOTE: this keep-alive entrypoint means one-off certbot commands MUST
+    # override it, e.g.:
+    #   docker compose run --rm --entrypoint certbot certbot certificates
+    # The recommended path is `sudo bash Docker_Compose/setup-ssl.sh`, which
+    # provisions or expands the cert (webroot) and installs the renewal timer.
+    # Manual first-time / expand (note --entrypoint certbot and --webroot):
+    #   docker compose run --rm --entrypoint certbot certbot certonly \
+    #     --webroot -w /var/www/certbot --cert-name aeino.ir --expand \
+    #     -d aeino.ir -d www.aeino.ir -d admin.aeino.ir \
+    #     --email admin@aeino.ir --agree-tos --no-eff-email
+    entrypoint: /bin/sh -c "trap exit TERM; while :; do sleep 12h & wait $${!}; done"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  # ───────────────────────── Observability (logs) ───────────────────
+  # Dozzle = browser UI for live container logs (incl. WAF hits, since the proxy
+  # logs to stdout/stderr). It NEVER touches /var/run/docker.sock directly —
+  # mounting the raw socket (even :ro) leaves the full write API reachable
+  # (create/exec/delete = root on host). Instead it talks to a read-only
+  # socket-proxy that exposes only GET endpoints. Both live on an internal-only
+  # network and Dozzle's UI is bound to 127.0.0.1 (reach it via SSH tunnel).
+
+  socket-proxy:
+    # The ONLY container that sees the docker socket. Exposes a read-only API —
+    # just the GET endpoints Dozzle needs. POST=0 → no create/exec/stop/delete.
+    # That API restriction + the internal network + localhost-only Dozzle ARE the
+    # security boundary. NOTE: this HAProxy-based image does NOT tolerate
+    # `read_only` rootfs / `cap_drop: ALL` (HAProxy needs caps to drop privileges
+    # and a writable runtime dir) — adding them makes the container fail to start.
+    image: tecnativa/docker-socket-proxy:0.3.0
+    container_name: aeino_socket_proxy
+    environment:
+      CONTAINERS: "1" # /containers/* — list, inspect, logs, stats
+      INFO: "1" # /info  (Dozzle queries on startup)
+      # EVENTS / PING / VERSION default to 1; everything else (POST writes,
+      # EXEC, IMAGES, SECRETS, VOLUMES, SWARM, …) stays 0.
+      POST: "0"
+      LOG_LEVEL: warning
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - monitor_net
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 32m
+          pids: 50
+        reservations:
+          memory: 16m
+    restart: unless-stopped
+
+  dozzle:
+    # Pinned to a release tag (DEP-IMG-09). Reaches docker ONLY via the
+    # socket-proxy over the internal monitor_net — no socket mount here.
+    image: amir20/dozzle:v8.13.4
+    container_name: aeino_dozzle
+    environment:
+      DOCKER_HOST: tcp://aeino_socket_proxy:2375
+      DOZZLE_NO_ANALYTICS: "true"
+      DOZZLE_LEVEL: info
+      # Defense-in-depth auth (opt-in). Generate users.yml then uncomment both
+      # this line and the volume below — see the Dozzle guide for the command.
+      # DOZZLE_AUTH_PROVIDER: simple
+    # volumes:
+    #   - ./Docker_Compose/dozzle/users.yml:/data/users.yml:ro
+    ports:
+      # Localhost-only: never expose the log viewer to the internet. Reach it via
+      #   ssh -L 9999:127.0.0.1:9999 user@server   → http://localhost:9999
+      - "127.0.0.1:9999:8080"
+    networks:
+      - monitor_net
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+      - /data:size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      - socket-proxy
+    healthcheck:
+      # The image is scratch-based (no shell, no wget): dozzle ships its own probe.
+      test: ["CMD", "/dozzle", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64m
+          pids: 50
+        reservations:
+          memory: 16m
+    restart: unless-stopped
+
+# ───────────────────────── Networks & volumes ─────────────────────
+
+networks:
+  db_net:
+    name: aeino_db_net
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.11.0.0/24
+  web_net:
+    name: aeino_web_net
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.11.1.0/24
+  # Internal-only mesh for the log-viewer pair. `internal: true` = no outbound
+  # NAT: a compromised dozzle/socket-proxy cannot phone home. Host port publish
+  # (127.0.0.1:9999) still works because that's host-level NAT, not via this net.
+  monitor_net:
+    name: aeino_monitor_net
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.11.2.0/24
+
+volumes:
+  postgres_data:
+  redis_data:
+  certbot_certs:
+  certbot_webroot:

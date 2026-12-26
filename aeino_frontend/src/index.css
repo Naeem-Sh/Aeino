@@ -1,0 +1,250 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Vazir — the one and only brand face, on every surface (host, admin, mobile).
+   Self-hosted under src/shared/assets/fonts/vazir/, never a CDN.
+   All four faces come from the same upstream release (rastikerdar/vazir-font
+   v30.1.0) — mixing versions is what makes weights disagree on metrics.
+
+   Four real weights, no synthesis anywhere:
+     400 Regular  body copy
+     500 Medium   labels, secondary emphasis
+     700 Bold     headings, buttons, `font-semibold` (600 resolves up to 700)
+     900 Black    hero numerals / display headings (`font-black`)
+   Vazir also ships Thin (100) and Light (300); both are deliberately not
+   vendored — hairline Persian strokes break up at the small sizes the mobile
+   guest surface lives at, and nothing in the UI asks for them.
+
+   The fallback chain exists only for the split second before the woff2 lands
+   (font-display: swap). It is never the rendering path in practice: the files
+   are same-origin, hashed, and precached by the service worker. */
+@font-face {
+  font-family: "Vazir";
+  src: url("./shared/assets/fonts/vazir/Vazir-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Vazir";
+  src: url("./shared/assets/fonts/vazir/Vazir-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Vazir";
+  src: url("./shared/assets/fonts/vazir/Vazir-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+/* A real 900 face. This used to be a `font-weight: 700 900` range on the Bold
+   file, because no 900 was vendored and an uncovered `font-black` made the
+   browser synthesise a faux bold that smeared Persian glyph joins. The range
+   silenced the synthesis but still painted 900 headings in Bold, so `font-black`
+   and `font-bold` were indistinguishable. Shipping the actual Black file is the
+   fix; do not collapse these two rules back into a range. */
+@font-face {
+  font-family: "Vazir";
+  src: url("./shared/assets/fonts/vazir/Vazir-Black.woff2") format("woff2");
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Base reset (Tailwind preflight disabled to avoid Antd clash in dashboard) */
+*, *::before, *::after { box-sizing: border-box; }
+/* App-wide type scale. Body is ~16px on desktop and ~14.4px (0.9rem) on
+   mobile; scaling the root font-size cascades through Aeino's rem-based type
+   scale from one place. Note this also compacts rem-based spacing ~10% on
+   mobile, which is intentional for the denser phone layout. */
+/* Reserves the vertical scrollbar's width permanently, whether or not the
+   page is currently tall enough to need one. Without this, a page that starts
+   shorter than the viewport (nothing to scroll) and then grows past it —
+   expanding a collapsed ceremony group, opening an accordion, anything that
+   adds height — has the scrollbar appear mid-interaction, which shaves that
+   width off every full-width/centered element at once. The whole page visibly
+   jumps sideways in the same frame the click that grew it landed, reading as
+   the unrelated content "jerking" — it isn't the clicked item moving, it's
+   every OTHER element's layout being recomputed against a suddenly narrower
+   viewport. Reserving the gutter up front makes that width constant, so
+   crossing the scroll threshold changes nothing about layout width. */
+html { scrollbar-gutter: stable; -webkit-text-size-adjust: 100%; height: 100%; font-size: 16px; }
+@media (max-width: 640px) {
+  html { font-size: 14.4px; }
+}
+
+/* iOS Safari auto-zooms into any focused form control whose computed font-size
+   is < 16px, and it never zooms back out (the viewport is intentionally NOT
+   scale-locked, so pinch-zoom stays available for accessibility). With the
+   14.4px mobile root above, a `text-sm` input lands at ~12.6px and `text-base`
+   at ~14.4px, so tapping almost any field visibly "stretches" the page. Pin
+   touch form controls to 16px so focus never trips the zoom. Controls that
+   deliberately opt into a larger display size (text-lg/xl/2xl — the OTP digit
+   boxes and the ceremony-code field) are already ≥16px on mobile and are
+   excluded so this never shrinks them. `pointer: coarse` scopes the rule to
+   touch devices; desktop keeps its denser inputs. Never fix this by locking the
+   viewport — that breaks zoom for everyone. */
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not(.text-lg):not(.text-xl):not(.text-2xl):not(.text-3xl),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+body {
+  margin: 0;
+  height: 100%;
+  font-family: Vazir, Vazirmatn, IRANSans, Tahoma, sans-serif;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+#root { height: 100%; }
+
+/* Brand theme tokens — fallback defaults (Aeino brand palette).
+   /api/theme.css loads after this file and overrides these when admin
+   has customised the theme.  These values prevent FOUC on slow connections. */
+:root {
+  --brand-ink:          #2C2520;
+  --brand-paper:        #FDFBF7;
+  --brand-accent:       #8B5E3C;
+  --brand-primary:      #C49A3C;
+  --brand-primary-dark: #A07A2A;
+  --brand-primary-fg:   #FFFFFF;
+  --brand-surface:      #FFFFFF;
+  --brand-border:       #E5E0D8;
+  --brand-radius:       8px;
+  --font-body:          Vazir;
+
+  /* Ceremony-theme tokens — neutral defaults for surfaces rendered before a
+     ceremony is known (or outside one entirely). `.theme-festive` /
+     `.theme-somber` below override every one of them; this block only exists so
+     a themed component never falls back to a raw Tailwind grey. */
+  --theme-bg-page:        #FDFBF7;
+  --theme-bg-card:        #FFFFFF;
+  --theme-bg-field:       #F5F5F4;
+  --theme-tint:           #FAFAF9;
+  --theme-header-from:    #C49A3C;
+  --theme-header-to:      #A07A2A;
+  --theme-header-fg:      #FFFFFF;
+  --theme-text-primary:   #2C2520;
+  --theme-text-secondary: #78716C;
+  --theme-border:         #E5E0D8;
+  --theme-cta-bg:         #C49A3C;
+  --theme-cta-text:       #FFFFFF;
+  --theme-accent-strong:  #7A5E1B;
+  --theme-ring:           #E5E0D8;
+}
+
+/* ── Ceremony theme classes, toggled by event_type ──────────────────────────
+   THIS IS THE PLACE TO RE-COLOUR A CEREMONY TYPE. Every themed surface reads
+   these two blocks through the `theme-*` Tailwind colours declared in
+   tailwind.config.ts (`bg-theme-page`, `text-theme-text`, `border-theme-border`,
+   …), so changing a hex here re-skins the guest flow with no component edit.
+   Keep the two blocks token-for-token identical in *shape* — a token defined in
+   one and missing from the other silently falls through to the :root neutral
+   and reads as a bug in whichever theme forgot it.
+
+   Contrast is not optional: `--theme-header-fg` must clear WCAG AA (4.5:1)
+   against the darker end of the header gradient, and `--theme-cta-text`
+   against `--theme-cta-bg`. Festive runs light gold with near-black text;
+   somber runs dark slate with near-white text.
+
+   `--theme-cta-bg` is a *fill*: legible only with `--theme-cta-text` on top of
+   it. Coloured text on a light surface must use `--theme-accent-strong`
+   instead — festive gold (#D4AF37) on white is 2.1:1 and unreadable, while the
+   darker #8A6516 reads the same hue at 5.3:1. Never swap one for the other. */
+html.theme-festive {
+  --brand-primary:              #D4AF37;
+  --brand-primary-dark:         #B8960C;
+  --brand-primary-fg:           #1C1917;
+  --theme-bg-page:              #FFFBEB;
+  --theme-bg-card:              #FFFFFF;
+  --theme-bg-field:             #FEF6DF;
+  --theme-tint:                 #FFF8E1;
+  --theme-header-from:          #FFD700;
+  --theme-header-to:            #F59E0B;
+  --theme-header-fg:            #1C1917;
+  --theme-text-primary:         #1C1917;
+  --theme-text-secondary:       #7A6A45;
+  --theme-border:               #FDE68A;
+  --theme-cta-bg:               #D4AF37;
+  --theme-cta-text:             #1C1917;
+  --theme-accent-strong:        #8A6516;
+  --theme-ring:                 #FDE68A;
+}
+html.theme-somber {
+  --brand-primary:              #475569;
+  --brand-primary-dark:         #334155;
+  --brand-primary-fg:           #F8FAFC;
+  --theme-bg-page:              #F8FAFC;
+  --theme-bg-card:              #FFFFFF;
+  --theme-bg-field:             #F1F5F9;
+  --theme-tint:                 #F1F5F9;
+  --theme-header-from:          #1E293B;
+  --theme-header-to:            #334155;
+  --theme-header-fg:            #F8FAFC;
+  --theme-text-primary:         #0F172A;
+  --theme-text-secondary:       #64748B;
+  --theme-border:               #E2E8F0;
+  --theme-cta-bg:               #475569;
+  --theme-cta-text:             #F8FAFC;
+  --theme-accent-strong:        #334155;
+  --theme-ring:                 #CBD5E1;
+}
+
+/* Focus ring — brand-aware, replaces browser default */
+*:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(var(--focus-ring-color, 196, 154, 60), 0.25);
+}
+
+html.theme-festive *:focus-visible {
+  --focus-ring-color: 212, 175, 55;
+}
+
+html.theme-somber *:focus-visible {
+  --focus-ring-color: 71, 85, 105;
+}
+
+input, textarea, button, select {
+  outline: none;
+}
+input:focus, textarea:focus {
+  box-shadow: 0 0 0 2px rgba(var(--focus-ring-color, 21, 128, 61), 0.3);
+}
+
+/* RTL-safe tap highlight */
+button, a { -webkit-tap-highlight-color: transparent; }
+
+/* Safe area padding for notched phones */
+.pb-safe { padding-bottom: max(env(safe-area-inset-bottom), 1rem); }
+
+/* Legal-disclaimer link attention pulse — DisclaimerPopover.tsx.
+   Color-only (no scale/transform) since the trigger sits inline mid-sentence
+   between two <label>s; a transform there would jitter the surrounding text.
+   Off on somber ceremonies and for prefers-reduced-motion, per the Aeino
+   tone-of-voice lock ("animations restricted in mourning contexts, default
+   to none, opt in only for festive"). */
+/* Both stops individually clear WCAG AA (4.5:1) on white — #B91C1C ~6.5:1,
+   #DC2626 ~4.9:1 — so contrast never dips below the floor mid-animation. */
+@keyframes disclaimer-pulse {
+  0%, 100% { color: #B91C1C; }
+  50%      { color: #DC2626; }
+}
+.disclaimer-pulse {
+  animation: disclaimer-pulse 1.8s ease-in-out infinite;
+}
+html.theme-somber .disclaimer-pulse,
+html:not(.theme-festive):not(.theme-somber) .disclaimer-pulse {
+  animation: none;
+  color: #B91C1C;
+}
+@media (prefers-reduced-motion: reduce) {
+  .disclaimer-pulse {
+    animation: none;
+    color: #B91C1C;
+  }
+}

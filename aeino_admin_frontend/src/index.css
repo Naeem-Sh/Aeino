@@ -1,0 +1,164 @@
+/* The Persian calendar (react-multi-date-picker) ships light by default, which
+   renders as a white sheet inside this dark panel. Both places that mount one —
+   the in-table date filter and JalaliRangePicker — pass className="bg-dark",
+   which this stylesheet is what actually implements. */
+@import "react-multi-date-picker/styles/backgrounds/bg-dark.css";
+
+/* Vazir — the brand face, identical to the host app (project CLAUDE.md § Font
+   Policy). Self-hosted under src/shared/assets/fonts/vazir/, never a CDN.
+   Duplicated rather than shared with aeino_frontend, per ADR 0012: the two
+   projects have no common build.
+
+   Admin previously asked Antd for `Estedad` and shipped no font file at all, so
+   every screen in here silently rendered in Tahoma — the panel had never
+   actually been on brand. Four real weights now, same as the host: 400 body,
+   500 labels, 700 headings/buttons, 900 display.
+
+   `@import` must precede `@font-face`, so this block stays below the line above. */
+@font-face {
+  font-family: "Vazir";
+  src: url("./shared/assets/fonts/vazir/Vazir-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Vazir";
+  src: url("./shared/assets/fonts/vazir/Vazir-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Vazir";
+  src: url("./shared/assets/fonts/vazir/Vazir-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Vazir";
+  src: url("./shared/assets/fonts/vazir/Vazir-Black.woff2") format("woff2");
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Global reset for the admin app.
+   Fixes two login-page issues caused by the absence of any base CSS:
+   1. The 8px default <body> margin that left a thin white strip on all four
+      edges of the full-bleed layout.
+   2. The vertical scrollbar from `min-height: 100vh` + padding being added on
+      top of the viewport height — border-box folds the padding back in. */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Numeric entry: digits read left-to-right and start at the leading edge of the
+   box, which in an RTL layout is where Antd puts the unit addon («ریال», «٪»).
+   Antd's RTL preset right-aligns the value instead, which strands a short
+   amount at the far end of a wide field with its unit label across the box —
+   the reader has to bridge the gap to know what the number is. Doubling the
+   class beats Antd's own single-class rule without depending on which
+   stylesheet the runtime injects last. */
+.ant-input-number-input.ant-input-number-input {
+  direction: ltr;
+  text-align: left;
+}
+
+/* Admin sidebar: make Antd's Sider children wrapper a flex column so the title
+   can stay fixed while the menu region scrolls independently (deterministic
+   across Antd versions). */
+.ant-layout-sider-children {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------------------------------------------------------------------------
+   Table headers — centred panel-wide.
+
+   Body cells keep their own alignment: money stays end-aligned, prose stays
+   start-aligned. Antd emits a column's `align` prop as an *inline* style on both
+   the <th> and the <td>, and there is no class-level hook for the header alone,
+   so overriding just the header needs `!important`. The `align` values on the
+   body cells are untouched by this.
+   --------------------------------------------------------------------------- */
+.ant-table-thead > tr > th.ant-table-cell {
+  text-align: center !important;
+}
+
+/* Antd's own sorter/filter header shell centres with the same rule; the in-house
+   ColumnFilterHeader lays its title and its sort/filter icons out with flexbox,
+   where `text-align` on the <th> does nothing. See ColumnFilterHeader.css. */
+
+/* ---------------------------------------------------------------------------
+   Full-height table pages.
+
+   A page whose job is one table should hand vertical scrolling to the table's
+   own body — a pinned header with the rows moving under it — instead of growing
+   tall enough to scroll the whole shell, which drags the filter bar and the
+   pager off screen exactly when a long result set makes them useful.
+
+   `.fit-page` fills the shell's content area and stacks its children; every
+   child keeps its natural height except the `.fit-table-card`, which absorbs
+   what is left. `min-height` on that card is the graceful-degradation valve: on
+   a viewport too short to fit it, the flex column overflows and Antd's <Content>
+   (`overflow-y: auto`) scrolls the page as it always did, rather than crushing
+   the table to nothing.
+   --------------------------------------------------------------------------- */
+.fit-page {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fit-page > * {
+  flex: 0 0 auto;
+}
+
+.fit-page > .fit-table-card {
+  flex: 1 1 0;
+  min-height: 260px;
+}
+
+.fit-table-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.fit-table-card > .ant-card-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.fit-table-card__toolbar {
+  flex: 0 0 auto;
+  margin-bottom: 8px;
+}
+
+/* The measured element: exactly the table, nothing else. `overflow: hidden` is
+   what stops the body's height from feeding back into the measurement. */
+.fit-table-card__body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}

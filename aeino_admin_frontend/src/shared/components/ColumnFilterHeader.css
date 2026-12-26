@@ -1,0 +1,53 @@
+.cfh-root {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+  width: 100%;
+  justify-content: space-between;
+  border-radius: 4px;
+  padding: 0 2px;
+}
+
+/* Centred to match every other header in the panel. The sort/filter icons sit
+   at the trailing edge and are near-invisible until hover, so centring the title
+   across the space they leave reads as centred without stealing width from a
+   narrow column — which reserving symmetric room for the icons would. */
+.cfh-title {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+
+.cfh-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  opacity: 0.25;
+  transition: opacity 0.15s;
+  flex-shrink: 0;
+}
+
+.cfh-root:hover .cfh-icons,
+.cfh-icons.cfh-icons--active {
+  opacity: 1;
+}
+
+.cfh-enum-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.cfh-enum-row:hover {
+  background-color: rgba(0, 0, 0, 0.04);
+}
+
+[data-color-mode='dark'] .cfh-enum-row:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}

@@ -1,0 +1,8 @@
+# VITE_* values come in as build args (see the Dockerfile), never from a .env file.
+.env
+.env.*
+node_modules
+dist
+.vite
+*.log
+.git
