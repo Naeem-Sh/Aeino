@@ -1,0 +1,136 @@
+# auditor.config.toml — Aeino project
+# ─────────────────────────────────────────────────────────────────────────────
+# Aeino-specific configuration for endpoint-auditor.
+# Auth dep names and signal patterns tuned to Aeino's conventions.
+# ─────────────────────────────────────────────────────────────────────────────
+
+[auth]
+# Public surface: get_current_user
+# Admin surface: get_admin_user, require_admin_permission, require_super_admin
+strong_deps = [
+    "get_current_user",
+    "get_admin_user",
+    "require_admin_permission",
+    "require_super_admin",
+    "require_admin",
+]
+optional_deps = ["get_current_user_or_none"]
+
+# Public CSRF dep (admin uses require_admin_csrf but auditor supports one name)
+csrf_dep = "require_csrf"
+
+
+[decorators]
+redact = "auto_redact"
+
+
+[lifecycle]
+# DL1 — Aeino financial side-effects (wallet, settlement, audit trail)
+dl1_signals = [
+    ["\\bwrite_audit\\s*\\(",       "write_audit"],
+    ["\\baudit_writer\\b",          "audit_writer"],
+    ["\\badd_audit_entry\\s*\\(",   "add_audit_entry"],
+    ["\\baudit\\.log\\b",           "audit.log"],
+]
+
+# DL2 — Aeino notification/payment side-effects
+dl2_signals = [
+    ["\\.delay\\s*\\(",                  "celery.delay"],
+    ["\\.apply_async\\s*\\(",            "celery.apply_async"],
+    ["\\bsend_notification\\s*\\(",      "send_notification"],
+    ["\\bsend_sms\\s*\\(",               "send_sms"],
+    ["\\bsend_otp\\s*\\(",               "send_otp"],
+    ["\\bsend_email\\s*\\(",             "send_email"],
+    ["\\benqueue\\s*\\(",                "enqueue"],
+    ["\\bpublish_event\\s*\\(",          "publish_event"],
+    ["\\bpublish\\s*\\(",                "publish"],
+]
+
+# DL3 — cache/realtime side-effects
+dl3_signals = [
+    ["\\bbroadcast\\s*\\(",              "broadcast"],
+    ["\\bredis_invalidat",               "redis_invalidate"],
+    ["\\binvalidate_cache\\s*\\(",       "invalidate_cache"],
+    ["\\bemit_event\\s*\\(",             "emit_event"],
+    ["\\bdispatch_event\\s*\\(",         "dispatch_event"],
+    ["\\bpublish_to_channel\\s*\\(",     "publish_to_channel"],
+]
+
+
+[sec.cf]
+required_cookie_flags = ["httponly", "secure", "samesite"]
+# Aeino serves docs only in dev (docs_url=None in prod) — still flag it
+docs_paths = ["/api/docs", "/api/redoc", "/api/openapi.json", "/docs", "/redoc", "/openapi.json"]
+
+
+[idor]
+# Fields the client must NOT supply — server re-derives from referenced resource
+derived_config_fields = [
+    "ceremony_id",
+    "settlement_amount",
+    "fee_amount",
+    "commission_rate",
+    "wallet_balance",
+    "formula_result",
+]
+identity_proxy_fields = ["user_id", "host_id", "guest_id", "owner_id"]
+ownership_deps = []
+
+
+[sec.rbac]
+permission_func_patterns = [
+    "^check_.*perm",
+    "^has_.*perm",
+    "^verify_.*perm",
+    "^require_.*perm",
+    "^require_admin_permission",
+    "^can_\\w+$",
+    "^is_authorized\\w*$",
+    "^check_access\\w*$",
+    "^check_role\\w*$",
+    "^has_role\\w*$",
+]
+user_vars  = ["current_user", "user", "admin_user", "curr_user"]
+role_attrs = ["role", "user_type", "is_admin", "is_superuser", "is_super_admin"]
+
+
+[sec.rate]
+rate_limit_deps = []
+
+# Auth and sensitive paths for RT1
+auth_path_patterns = [
+    "/login", "/token", "/otp", "/refresh", "/verify",
+    "/register", "/reset", "/forgot", "/2fa",
+    "/change-password", "/new-password", "/activate",
+    "/unlock", "/send-otp", "/send_otp", "/resend",
+    "/kyc", "/kyc-init",
+]
+
+
+[sec.sa]
+derived_fields = [
+    "ceremony_id",
+    "settlement_amount",
+    "fee_amount",
+    "commission_rate",
+    "wallet_balance",
+    "formula_result",
+]
+ownership_check_funcs = []
+
+
+[sec.batch2]
+pow_deps = []
+
+
+[sec.batch4]
+# C23: Aeino uses write_audit / audit_writer for audit trail
+audit_func_patterns = [
+    "\\bwrite_audit\\s*\\(",
+    "\\baud\\.log\\b",
+    "\\baudit_entry\\b",
+]
+
+
+[output]
+dir = "d:/programming-projects/Aeino/audit_report"
